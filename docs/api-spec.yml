@@ -1,0 +1,407 @@
+openapi: "3.0.3"
+info:
+  title: Vinoteca Premium — tRPC API Reference
+  description: |
+    Reference documentation for all tRPC procedures.
+    In practice called via the tRPC client, not raw HTTP.
+    All prices are in ARS cents (integer) unless noted otherwise.
+  version: "1.0.0"
+
+tags:
+  - name: products
+    description: Wine catalog — listing, detail, filters
+  - name: cart
+    description: Cart management — add, remove, update, validate
+  - name: checkout
+    description: Order creation, MercadoPago preference, confirmation
+  - name: orders
+    description: Order history and status for authenticated users
+  - name: admin
+    description: Back-office operations — protected, ADMIN role required
+  - name: webhooks
+    description: Inbound events from MercadoPago
+
+paths:
+
+  # ── PRODUCTS ──────────────────────────────────────────
+  /api/trpc/products.list:
+    get:
+      summary: Paginated product catalog with filters
+      tags: [products]
+      parameters:
+        - { name: varietal, in: query, schema: { type: string } }
+        - { name: region, in: query, schema: { type: string } }
+        - { name: wineryId, in: query, schema: { type: string } }
+        - { name: minPrice, in: query, schema: { type: integer, description: "ARS cents" } }
+        - { name: maxPrice, in: query, schema: { type: integer, description: "ARS cents" } }
+        - { name: featured, in: query, schema: { type: boolean } }
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, default: 24, maximum: 48 } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ProductSummary' }
+                  total: { type: integer }
+                  page: { type: integer }
+                  pageSize: { type: integer }
+
+  /api/trpc/products.getBySlug:
+    get:
+      summary: Full product detail — includes images, stock, tasting notes
+      tags: [products]
+      parameters:
+        - { name: slug, in: query, required: true, schema: { type: string } }
+        - { name: customerId, in: query, schema: { type: string, description: "For corporate price resolution" } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProductDetail' }
+        "404":
+          description: Product not found or inactive
+
+  /api/trpc/products.getFiltersMetadata:
+    get:
+      summary: Available filter options (varietals, regions, wineries) for the sidebar
+      tags: [products]
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  varietals: { type: array, items: { type: string } }
+                  regions: { type: array, items: { type: string } }
+                  wineries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                  priceRange:
+                    type: object
+                    properties:
+                      min: { type: integer }
+                      max: { type: integer }
+
+  # ── CART ──────────────────────────────────────────────
+  /api/trpc/cart.get:
+    get:
+      summary: Get cart contents by cart ID (from cookie)
+      tags: [cart]
+      parameters:
+        - { name: cartId, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cart' }
+
+  /api/trpc/cart.addItem:
+    post:
+      summary: Add or increment a product in the cart
+      tags: [cart]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cartId, productId, quantity]
+              properties:
+                cartId: { type: string }
+                productId: { type: string }
+                quantity: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cart' }
+        "400":
+          description: Insufficient stock
+
+  /api/trpc/cart.updateItem:
+    post:
+      summary: Update quantity of an existing cart item
+      tags: [cart]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cartId, productId, quantity]
+              properties:
+                cartId: { type: string }
+                productId: { type: string }
+                quantity: { type: integer, minimum: 0, description: "0 removes the item" }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Cart' }
+
+  /api/trpc/cart.validate:
+    get:
+      summary: Validate cart before checkout — checks stock and price changes
+      tags: [cart]
+      parameters:
+        - { name: cartId, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean }
+                  issues:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        productId: { type: string }
+                        type:
+                          type: string
+                          enum: [OUT_OF_STOCK, PRICE_CHANGED, UNAVAILABLE]
+                        message: { type: string }
+
+  # ── CHECKOUT ──────────────────────────────────────────
+  /api/trpc/checkout.createOrder:
+    post:
+      summary: Create order from cart — reserves stock, returns MercadoPago URL
+      tags: [checkout]
+      security:
+        - supabaseSession: []
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrderInput' }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orderId: { type: string }
+                  orderNumber: { type: string }
+                  paymentUrl: { type: string, format: uri }
+                  sandboxUrl: { type: string, format: uri }
+        "400":
+          description: Cart validation failed or stock issue
+        "401":
+          description: Not authenticated
+
+  /api/trpc/checkout.getOrderStatus:
+    get:
+      summary: Poll order status after MercadoPago redirect
+      tags: [checkout]
+      security:
+        - supabaseSession: []
+      parameters:
+        - { name: orderId, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [PENDING, PAYMENT_PENDING, CONFIRMED, CANCELLED, FAILED] }
+                  orderNumber: { type: string }
+                  paymentStatus: { type: string }
+
+  # ── ORDERS ────────────────────────────────────────────
+  /api/trpc/orders.list:
+    get:
+      summary: Order history for authenticated customer
+      tags: [orders]
+      security:
+        - supabaseSession: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, default: 10 } }
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/OrderSummary' }
+                  total: { type: integer }
+
+  # ── WEBHOOKS ──────────────────────────────────────────
+  /api/webhooks/mercadopago:
+    post:
+      summary: MercadoPago payment notifications (AR customers)
+      tags: [webhooks]
+      security:
+        - mpWebhookSignature: []
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MPWebhookEvent' }
+      responses:
+        "200": { description: Event processed }
+        "401": { description: Invalid signature }
+
+  /api/webhooks/stripe:
+    post:
+      summary: Stripe payment notifications (international customers)
+      tags: [webhooks]
+      security:
+        - stripeWebhookSignature: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Standard Stripe Event object
+              properties:
+                id: { type: string }
+                type:
+                  type: string
+                  enum: [payment_intent.succeeded, payment_intent.payment_failed, checkout.session.completed]
+                data:
+                  type: object
+                  properties:
+                    object: { type: object }
+      responses:
+        "200": { description: Event processed }
+        "401": { description: Invalid signature }
+
+components:
+  schemas:
+
+    ProductSummary:
+      type: object
+      properties:
+        id: { type: string }
+        slug: { type: string }
+        name: { type: string }
+        varietal: { type: string }
+        region: { type: string }
+        vintage: { type: integer, nullable: true }
+        format: { type: string, enum: [BOTTLE, MAGNUM, JEROBOAM, BOX_6, BOX_12, GIFT_SET] }
+        basePrice: { type: integer, description: "ARS cents" }
+        comparePrice: { type: integer, nullable: true, description: "ARS cents" }
+        availableStock: { type: integer }
+        coverImageUrl: { type: string }
+        winery:
+          type: object
+          properties:
+            name: { type: string }
+            slug: { type: string }
+
+    ProductDetail:
+      allOf:
+        - $ref: '#/components/schemas/ProductSummary'
+        - type: object
+          properties:
+            description: { type: string, nullable: true }
+            tastingNotes: { type: string, nullable: true }
+            pairingNotes: { type: string, nullable: true }
+            alcoholPct: { type: number, nullable: true }
+            volumeMl: { type: integer }
+            images:
+              type: array
+              items:
+                type: object
+                properties:
+                  url: { type: string }
+                  altText: { type: string, nullable: true }
+                  order: { type: integer }
+            resolvedPrice:
+              $ref: '#/components/schemas/ResolvedPrice'
+
+    ResolvedPrice:
+      type: object
+      description: Final price after pricing.service.ts resolution
+      properties:
+        unitPrice: { type: integer, description: "ARS cents — final price to charge" }
+        basePrice: { type: integer, description: "ARS cents — for strikethrough display" }
+        discountPct: { type: number, description: "0 if no discount" }
+        priceListName: { type: string, nullable: true }
+
+    Cart:
+      type: object
+      properties:
+        id: { type: string }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CartItem' }
+        subtotal: { type: integer, description: "ARS cents" }
+        totalItems: { type: integer }
+
+    CartItem:
+      type: object
+      properties:
+        productId: { type: string }
+        productName: { type: string }
+        productSlug: { type: string }
+        varietal: { type: string }
+        vintage: { type: integer, nullable: true }
+        coverImageUrl: { type: string }
+        quantity: { type: integer }
+        unitPrice: { type: integer, description: "ARS cents — resolved price at add time" }
+        subtotal: { type: integer }
+        availableStock: { type: integer }
+
+    CreateOrderInput:
+      type: object
+      required: [cartId, addressId, shippingMethod]
+      properties:
+        cartId: { type: string }
+        addressId: { type: string }
+        shippingMethod:
+          type: string
+          enum: [standard, express, pickup]
+        notes: { type: string }
+        # paymentGateway is NOT provided by the client —
+        # it is derived server-side from customer.country
+
+    OrderSummary:
+      type: object
+      properties:
+        id: { type: string }
+        orderNumber: { type: string }
+        status: { type: string }
+        paymentStatus: { type: string }
+        total: { type: integer, description: "ARS cents" }
+        itemCount: { type: integer }
+        createdAt: { type: string, format: date-time }
+
+    MPWebhookEvent:
+      type: object
+      properties:
+        id: { type: integer }
+        type: { type: string, enum: [payment] }
+        action: { type: string, enum: [payment.created, payment.updated] }
+        data:
+          type: object
+          properties:
+            id: { type: string, description: "MercadoPago payment ID" }
+
+  securitySchemes:
+    supabaseSession:
+      type: http
+      scheme: bearer
+      description: Supabase JWT session token
+    mpWebhookSignature:
+      type: apiKey
+      in: header
+      name: x-signature
+    stripeWebhookSignature:
+      type: apiKey
+      in: header
+      name: stripe-signature

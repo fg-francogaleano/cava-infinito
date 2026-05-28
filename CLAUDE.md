@@ -1,1 +1,1 @@
-@AGENTS.md
+docs/base-standards.md

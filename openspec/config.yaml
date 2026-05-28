@@ -1,0 +1,58 @@
+schema: spec-driven
+
+context: |
+  ## PROJECT DOCUMENTATION — SINGLE SOURCE OF TRUTH
+  
+  **Base Standards (master reference)**:
+  - docs/base-standards.md — ALL requirements, tech stack, architecture, domain language, and standards derive from this document.
+  
+  **Domain & Data**:
+  - docs/data-model.md — Complete Prisma schema, all models, enums, relations, and indexes
+  - docs/api-spec.yml — API contract and endpoint specifications
+  
+  **Implementation Standards**:
+  - docs/backend-standards.md — tRPC patterns, services layer, error handling, pricing logic, database access rules
+  - docs/frontend-standards.md — React/Next.js patterns, component structure, styling with Tailwind, form validation
+  - docs/documentation-standards.md — Writing conventions for code comments, READMEs, and commit messages
+  
+  ## AGENT ROLES
+  
+  When working on backend tasks, adopt the perspective and guidelines in:
+  - ai-specs/agents/backend-developer.md
+  
+  When working on frontend tasks, adopt the perspective and guidelines in:
+  - ai-specs/agents/frontend-developer.md
+  
+  ## WORKFLOW & SKILLS
+  
+  Follow structured workflows defined in ai-specs/skills/ including:
+  - openspec-apply-change — implement changes
+  - openspec-propose — propose new features
+  - openspec-explore — investigate and clarify requirements
+  - enrich-us — enhance user stories with technical detail
+  - And other supporting skills for documentation, auditing, and testing
+  
+  ## PROJECT CONTEXT
+  
+  Premium ecommerce platform for wine sales (national and imported).
+  Target segments: individual consumers and corporate clients.
+  Stack: Next.js 14 (App Router), TypeScript, Prisma, PostgreSQL (Supabase), tRPC, Tailwind CSS, shadcn/ui.
+  Payment gateways: MercadoPago (AR), Stripe (international).
+  Auth: Supabase Auth with JWT sessions and OAuth.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always include a "Non-goals" section
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+rules:
+  # Global: aplicar ai-specs al crear cualquier artefacto
+  _global:
+    - Antes de crear cualquier artefacto, lee y aplica docs/base-standards.md
+    - Para artefactos relacionados con backend, lee docs/backend-standards.md y adopta las guías de ai-specs/agents/backend-developer.md
+    - Para artefactos relacionados con frontend, lee docs/frontend-standards.md y adopta las guías de ai-specs/agents/frontend-developer.md
+    - Usa docs/api-spec.yml y docs/data-model.md para consistencia de API y datos en especificaciones y tareas

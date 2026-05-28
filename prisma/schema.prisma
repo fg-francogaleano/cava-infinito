@@ -1,0 +1,278 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─────────────────────────────────────────────────
+// CATALOG DOMAIN
+// ─────────────────────────────────────────────────
+
+model Winery {
+  id          String    @id @default(cuid())
+  slug        String    @unique
+  name        String
+  description String?
+  region      String    // e.g. "Mendoza", "Salta", "Patagonia"
+  country     String    @default("AR")
+  logoUrl     String?
+  heroUrl     String?   // hero image for winery page
+  active      Boolean   @default(true)
+  products    Product[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+model Product {
+  id            String          @id @default(cuid())
+  slug          String          @unique
+  sku           String          @unique
+  name          String
+  description   String?
+  tastingNotes  String?         // sommelier notes
+  pairingNotes  String?         // food pairing suggestions
+
+  // Classification
+  varietal      String          // e.g. "Malbec", "Cabernet Sauvignon"
+  region        String
+  vintage       Int?            // year — null for non-vintage
+  alcoholPct    Decimal?        @db.Decimal(4, 2)
+  volumeMl      Int             @default(750)
+  format        ProductFormat   @default(BOTTLE)
+
+  // Pricing — base price in ARS cents (never store floats)
+  basePrice     Int
+  comparePrice  Int?            // original price if on sale (ARS cents)
+
+  // Relations
+  wineryId      String
+  winery        Winery          @relation(fields: [wineryId], references: [id])
+  images        ProductImage[]
+  stock         Stock?
+  stockMovements StockMovement[]
+  orderItems    OrderItem[]
+  cartItems     CartItem[]
+  priceListItems PriceListItem[]
+
+  active        Boolean         @default(true)
+  featured      Boolean         @default(false)
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  @@index([active, featured])
+  @@index([varietal])
+  @@index([region])
+  @@index([wineryId])
+}
+
+enum ProductFormat {
+  BOTTLE      // 750ml standard
+  MAGNUM      // 1500ml
+  JEROBOAM    // 3L
+  BOX_6       // 6-bottle case
+  BOX_12      // 12-bottle case
+  GIFT_SET    // curated gift box
+}
+
+model ProductImage {
+  id          String   @id @default(cuid())
+  productId   String
+  product     Product  @relation(fields: [productId], references: [id])
+  url         String   // Supabase Storage URL
+  altText     String?
+  order       Int      @default(0)
+  isCover     Boolean  @default(false)
+
+  @@index([productId, order])
+}
+
+// ─────────────────────────────────────────────────
+// INVENTORY DOMAIN
+// ─────────────────────────────────────────────────
+
+model Stock {
+  id          String    @id @default(cuid())
+  productId   String    @unique
+  product     Product   @relation(fields: [productId], references: [id])
+  quantity    Int       @default(0)
+  reserved    Int       @default(0)  // held by pending orders
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // available = quantity - reserved (computed, never stored)
+}
+
+model StockMovement {
+  id          String              @id @default(cuid())
+  productId   String
+  product     Product             @relation(fields: [productId], references: [id])
+  type        StockMovementType
+  quantity    Int                 // positive = in, negative = out
+  reason      String?
+  orderId     String?             // linked order if movement is from a sale
+  createdAt   DateTime            @default(now())
+
+  @@index([productId, createdAt])
+}
+
+enum StockMovementType {
+  PURCHASE      // stock received from supplier
+  SALE          // sold to customer
+  RETURN        // customer return
+  ADJUSTMENT    // manual correction
+  RESERVATION   // held for pending order
+  UNRESERVATION // released from hold
+}
+
+// ─────────────────────────────────────────────────
+// CUSTOMER DOMAIN
+// ─────────────────────────────────────────────────
+
+// Extends Supabase Auth user — linked by Supabase user UUID
+model CustomerProfile {
+  id              String          @id // = Supabase Auth user UUID
+  email           String          @unique
+  firstName       String?
+  lastName        String?
+  phone           String?
+  country         String          @default("AR")  // ISO 3166-1 alpha-2 — drives payment gateway
+  type            CustomerType    @default(INDIVIDUAL)
+  corporateDiscount Decimal?      @db.Decimal(5, 2)  // e.g., 15.00 for 15%
+  carts           Cart[]
+  orders          Order[]
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+}
+
+enum CustomerType {
+  INDIVIDUAL
+  CORPORATE
+}
+
+// ─────────────────────────────────────────────────
+// CART DOMAIN
+// ─────────────────────────────────────────────────
+
+model Cart {
+  id            String    @id @default(cuid())
+  customerId    String?   // null for guest carts
+  customer      CustomerProfile? @relation(fields: [customerId], references: [id])
+  sessionToken  String?   // UUID for guest carts
+  items         CartItem[]
+  expiresAt     DateTime
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([customerId])
+}
+
+model CartItem {
+  id          String    @id @default(cuid())
+  cartId      String
+  cart        Cart      @relation(fields: [cartId], references: [id])
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id])
+  quantity    Int       @default(1)
+  addedAt     DateTime  @default(now())
+
+  @@unique([cartId, productId])
+  @@index([cartId])
+}
+
+// ─────────────────────────────────────────────────
+// ORDER DOMAIN
+// ─────────────────────────────────────────────────
+
+model Order {
+  id                String            @id @default(cuid())
+  customerId        String
+  customer          CustomerProfile   @relation(fields: [customerId], references: [id])
+  status            OrderStatus       @default(PENDING)
+  totalARS          Int               // total in ARS cents
+  totalUSD          Decimal?          @db.Decimal(12, 2)  // if paid in USD
+  paymentGateway    PaymentGateway
+  paymentStatus     PaymentStatus     @default(PENDING)
+  items             OrderItem[]
+  shippingAddress   Json?             // { street, city, postalCode, country, etc }
+  billingAddress    Json?
+  notes             String?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+
+  @@index([customerId, createdAt])
+}
+
+enum OrderStatus {
+  PENDING      // awaiting fulfillment
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  RETURNED
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum PaymentGateway {
+  MERCADOPAGO
+  STRIPE
+}
+
+model OrderItem {
+  id                String    @id @default(cuid())
+  orderId           String
+  order             Order     @relation(fields: [orderId], references: [id])
+  productId         String
+  product           Product   @relation(fields: [productId], references: [id])
+  quantity          Int
+  priceAtPurchase   Int       // ARS cents at time of order
+  subtotal          Int       // quantity * priceAtPurchase
+
+  @@index([orderId])
+}
+
+// ─────────────────────────────────────────────────
+// PRICING DOMAIN
+// ─────────────────────────────────────────────────
+
+model PriceList {
+  id          String        @id @default(cuid())
+  name        String
+  type        PriceListType
+  discount    Decimal       @db.Decimal(5, 2)  // e.g., 15.00 for 15%
+  items       PriceListItem[]
+  active      Boolean       @default(true)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+}
+
+enum PriceListType {
+  INDIVIDUAL
+  CORPORATE
+  CUSTOM
+}
+
+model PriceListItem {
+  id              String    @id @default(cuid())
+  priceListId     String
+  priceList       PriceList @relation(fields: [priceListId], references: [id])
+  productId       String
+  product         Product   @relation(fields: [productId], references: [id])
+  priceOverride   Int?      // ARS cents; overrides basePrice if set
+  minQuantity     Int       @default(1)
+  maxQuantity     Int       @default(999999)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([priceListId, productId])
+  @@index([priceListId])
+}
